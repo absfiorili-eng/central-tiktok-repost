@@ -1,0 +1,42 @@
+name: Repost Instagram -> TikTok
+
+on:
+  schedule:
+    - cron: "20 11 * * 0"   # domingo 08:20 (Brasília) -> chega antes das 9h
+  workflow_dispatch:
+    inputs:
+      quantidade:
+        description: "Quantos vídeos gerar"
+        default: "3"
+
+permissions:
+  contents: write
+
+concurrency: repost
+
+jobs:
+  lote:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Instalar ffmpeg
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      - name: Instalar dependências
+        run: pip install -q requests
+      - name: Gerar e enviar o lote
+        run: python repost.py
+        env:
+          IG_TOKEN: ${{ secrets.IG_TOKEN }}
+          TOKEN_KEY: ${{ secrets.TOKEN_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          BATCH_SIZE: ${{ github.event.inputs.quantidade || '3' }}
+      - name: Salvar progresso
+        if: always()
+        run: |
+          git config user.name "repost-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add state.json
+          [ -f ig_token.enc ] && git add ig_token.enc
+          git diff --cached --quiet || (git commit -q -m "Atualiza progresso do repost" && git push -q)
