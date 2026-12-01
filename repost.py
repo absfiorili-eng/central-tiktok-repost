@@ -22,6 +22,13 @@ ROOT = pathlib.Path(__file__).resolve().parent
 STATE_FILE = ROOT / "state.json"
 TOKEN_FILE = ROOT / "ig_token.enc"
 IG = "https://graph.instagram.com"
+FB = "https://graph.facebook.com"
+IG_USERNAME = "centraldemusicos"
+
+
+def is_fb(tok):
+    """Token do Facebook (usuário do sistema do Business Manager) começa com EAA."""
+    return tok.startswith("EAA")
 BATCH = int(os.environ.get("BATCH_SIZE") or 3)
 OUT = ROOT / "out"
 MANIFEST = ROOT / "ultimo_lote.json"
@@ -41,7 +48,7 @@ def _openssl(extra, data):
 
 
 def _token_ok(tok):
-    r = requests.get(f"{IG}/me", params={"fields": "id,username", "access_token": tok}, timeout=30)
+    r = requests.get(f"{FB if is_fb(tok) else IG}/me", params={"access_token": tok}, timeout=30)
     return r.ok
 
 
@@ -56,7 +63,7 @@ def get_token():
         candidates.append(os.environ["IG_TOKEN"].strip())
     for tok in candidates:
         if _token_ok(tok):
-            return refresh(tok)
+            return tok if is_fb(tok) else refresh(tok)  # token de usuário do sistema não vence
     sys.exit("Token do Instagram inválido ou vencido: gere um novo e atualize o secret IG_TOKEN.")
 
 
@@ -75,8 +82,19 @@ def refresh(tok):
 
 def list_videos(tok):
     """Vídeos da conta, do mais novo para o mais antigo."""
-    url = f"{IG}/me/media"
-    params = {"fields": "id,caption,media_type,media_url,permalink,timestamp", "limit": 50, "access_token": tok}
+    fields = "id,caption,media_type,media_url,permalink,timestamp"
+    if is_fb(tok):
+        r = requests.get(f"{FB}/me/accounts", timeout=30, params={
+            "fields": "instagram_business_account{id,username}", "limit": 100, "access_token": tok})
+        r.raise_for_status()
+        accounts = [p["instagram_business_account"] for p in r.json().get("data", []) if p.get("instagram_business_account")]
+        acc = next((a for a in accounts if a.get("username") == IG_USERNAME), accounts[0] if accounts else None)
+        if not acc:
+            sys.exit("O token não enxerga nenhuma conta do Instagram: atribua a Página/Instagram ao usuário do sistema.")
+        url = f"{FB}/{acc['id']}/media"
+    else:
+        url = f"{IG}/me/media"
+    params = {"fields": fields, "limit": 50, "access_token": tok}
     out = []
     while url:
         r = requests.get(url, params=params, timeout=60)

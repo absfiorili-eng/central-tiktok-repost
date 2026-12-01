@@ -16,8 +16,8 @@ Em **Settings → Secrets and variables → Actions → New repository secret**,
 
 | Secret | O que é |
 |---|---|
-| `IG_TOKEN` | Token da "API do Instagram com login do Instagram" (Meta for Developers), gerado para a conta @centraldemusicos |
-| `TOKEN_KEY` | Senha longa que protege o token renovado salvo em `ig_token.enc` |
+| `IG_TOKEN` | Token do usuário do sistema do Business Manager (expiração "Nunca"; permissões instagram_basic, pages_show_list, pages_read_engagement) ou token da "API do Instagram com login do Instagram" |
+| `TOKEN_KEY` | Só para token do Instagram (que vence em 60 dias): senha longa que protege o token renovado salvo em `ig_token.enc` |
 
 O token do Instagram vale 60 dias e é renovado sozinho a cada execução. Se a automação ficar mais de 60 dias sem rodar, gere um novo token e atualize `IG_TOKEN`.
 
