@@ -104,6 +104,9 @@ def list_videos(tok):
     out = []
     while url:
         r = requests.get(url, params=params, timeout=60)
+        if not r.ok and is_fb(tok):
+            perms = requests.get(f"{FB}/me/permissions", params={"access_token": tok}, timeout=30).json()
+            print("Permissões do token:", [x.get("permission") for x in perms.get("data", []) if x.get("status") == "granted"])
         _check(r, "listar os vídeos do Instagram")
         j = r.json()
         out += [m for m in j.get("data", []) if m.get("media_type") == "VIDEO"]
