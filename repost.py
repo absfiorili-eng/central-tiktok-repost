@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Repost semanal Instagram -> TikTok (Central de Músicos).
 
-Baixa os Reels da conta pela API oficial do Instagram, edita no formato TikTok
-com ffmpeg e manda os vídeos prontos (com a legenda) para o Telegram.
-A postagem no TikTok é manual, pelo celular, e serve de conferência um a um.
+Baixa os Reels da conta pela API oficial do Instagram e edita no formato TikTok
+com ffmpeg. Os vídeos vão para uma release pública do GitHub e a lista do lote
+fica em ultimo_lote.json; o Claude lê essa lista, sobe os vídeos no vidIQ e posta
+no TikTok depois da aprovação do Abner, um por um.
 """
 import datetime
 import json
@@ -22,7 +23,9 @@ STATE_FILE = ROOT / "state.json"
 TOKEN_FILE = ROOT / "ig_token.enc"
 IG = "https://graph.instagram.com"
 BATCH = int(os.environ.get("BATCH_SIZE") or 3)
-BOT = os.environ.get("TELEGRAM_BOT_TOKEN", "")
+OUT = ROOT / "out"
+MANIFEST = ROOT / "ultimo_lote.json"
+REPO = os.environ.get("GITHUB_REPOSITORY", "absfiorili-eng/central-tiktok-repost")
 
 HASHTAGS = "#casamento #musicaaovivo #cerimoniadecasamento #casamentosp #bandaparacasamento"
 REFORCO = "Tudo ao vivo"
@@ -165,77 +168,48 @@ def edit(src, dst, hook, workdir):
     return ss, T
 
 
-# ---------- Telegram ----------
-def tg(method, **kw):
-    r = requests.post(f"https://api.telegram.org/bot{BOT}/{method}", timeout=300, **kw)
-    if not r.ok:
-        raise RuntimeError(f"Telegram {method}: {r.text[:300]}")
-    return r.json()
-
-
-def chat_id(state):
-    cid = os.environ.get("TELEGRAM_CHAT_ID") or state.get("telegram_chat_id")
-    if cid:
-        return cid
-    for u in reversed(tg("getUpdates")["result"]):
-        chat = (u.get("message") or {}).get("chat", {})
-        if chat.get("type") == "private":
-            state["telegram_chat_id"] = chat["id"]
-            return chat["id"]
-    sys.exit("Mande qualquer mensagem para o bot no Telegram e rode de novo.")
-
-
-def say(cid, text):
-    tg("sendMessage", data={"chat_id": cid, "text": text, "disable_web_page_preview": "true"})
-
-
 # ---------- Principal ----------
-def save(state):
-    STATE_FILE.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+def save(path, data):
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
 def main():
     state = json.loads(STATE_FILE.read_text(encoding="utf-8")) if STATE_FILE.exists() else {"done": {}}
     state.setdefault("done", {})
+    now = datetime.datetime.now(datetime.timezone.utc)
+    tag = "lote-" + now.strftime("%Y%m%d-%H%M")
     tok = get_token()
-    cid = chat_id(state)
-    save(state)
     pending = [v for v in list_videos(tok) if shortcode(v) not in state["done"]]
-    if not pending:
-        say(cid, "✅ Repost Instagram → TikTok: todos os Reels já foram enviados. Nada novo esta semana.")
-        return
-    batch = pending[:BATCH]
-    say(cid, f"🎬 Lote da semana: {len(batch)} vídeo(s) para o TikTok da Central. "
-             f"Depois deste lote, faltam {len(pending) - len(batch)} Reels.\n\n"
-             "Para postar: segure o vídeo → Salvar → TikTok → + → Carregar → cole a legenda. "
-             "Público para todos, comentários liberados.")
-    today = datetime.date.today().isoformat()
-    for i, v in enumerate(batch, 1):
+    OUT.mkdir(exist_ok=True)
+    lote = {"tag": tag, "criado_em": now.isoformat(timespec="seconds"), "videos": [], "falhas": []}
+    for v in pending[:BATCH]:
         sc = shortcode(v)
         try:
             if not v.get("media_url"):
                 raise RuntimeError("o Instagram não liberou o arquivo deste vídeo")
             with tempfile.TemporaryDirectory() as d:
-                src, dst = pathlib.Path(d) / "src.mp4", pathlib.Path(d) / "tiktok.mp4"
+                src = pathlib.Path(d) / "src.mp4"
                 with requests.get(v["media_url"], stream=True, timeout=300) as r:
                     r.raise_for_status()
                     with open(src, "wb") as fh:
                         for chunk in r.iter_content(1 << 20):
                             fh.write(chunk)
                 hook = make_hook(v.get("caption"))
-                ss, T = edit(src, dst, hook, d)
-                cap = tiktok_caption(v.get("caption"))
-                with open(dst, "rb") as fh:
-                    tg("sendVideo", files={"video": fh}, data={
-                        "chat_id": cid, "supports_streaming": "true", "width": 1080, "height": 1920,
-                        "caption": f"{i}/{len(batch)} · Legenda para o TikTok:\n\n{cap}\n\nOriginal: {v['permalink']}"[:1024]})
-            state["done"][sc] = {"ig_date": v.get("timestamp", "")[:10], "sent": today,
-                                 "trecho": f"{ss:.1f}s +{T:.1f}s", "gancho": hook}
-            save(state)
+                name = f"{sc}.mp4"
+                ss, T = edit(src, OUT / name, hook, d)
+            lote["videos"].append({
+                "shortcode": sc, "ig_link": v.get("permalink"), "ig_date": v.get("timestamp", "")[:10],
+                "gancho": hook, "legenda": tiktok_caption(v.get("caption")),
+                "trecho": f"{ss:.1f}s +{T:.1f}s", "duracao": T,
+                "url": f"https://github.com/{REPO}/releases/download/{tag}/{name}"})
+            state["done"][sc] = {"ig_date": v.get("timestamp", "")[:10], "lote": tag, "gancho": hook}
         except Exception as e:  # um vídeo com problema não trava o lote
             print(f"Falha em {sc}: {e}", file=sys.stderr)
-            say(cid, f"⚠️ Não consegui preparar o Reel {v.get('permalink', sc)}: {e}")
-    save(state)
+            lote["falhas"].append({"shortcode": sc, "ig_link": v.get("permalink"), "erro": str(e)})
+    lote["restantes"] = max(0, len(pending) - len(lote["videos"]) - len(lote["falhas"]))
+    save(MANIFEST, lote)
+    save(STATE_FILE, state)
+    print(f"{len(lote['videos'])} vídeo(s) prontos; restam {lote['restantes']}.")
 
 
 if __name__ == "__main__":
