@@ -80,25 +80,31 @@ def refresh(tok):
     return new
 
 
+def _check(r, what):
+    if not r.ok:
+        sys.exit(f"Erro ao {what}: HTTP {r.status_code} {r.text[:500]}")
+
+
 def list_videos(tok):
     """Vídeos da conta, do mais novo para o mais antigo."""
     fields = "id,caption,media_type,media_url,permalink,timestamp"
     if is_fb(tok):
         r = requests.get(f"{FB}/me/accounts", timeout=30, params={
             "fields": "instagram_business_account{id,username}", "limit": 100, "access_token": tok})
-        r.raise_for_status()
+        _check(r, "listar as Páginas do token")
         accounts = [p["instagram_business_account"] for p in r.json().get("data", []) if p.get("instagram_business_account")]
         acc = next((a for a in accounts if a.get("username") == IG_USERNAME), accounts[0] if accounts else None)
         if not acc:
             sys.exit("O token não enxerga nenhuma conta do Instagram: atribua a Página/Instagram ao usuário do sistema.")
         url = f"{FB}/{acc['id']}/media"
+        print(f"Conta do Instagram: @{acc.get('username')} ({acc['id']})")
     else:
         url = f"{IG}/me/media"
     params = {"fields": fields, "limit": 50, "access_token": tok}
     out = []
     while url:
         r = requests.get(url, params=params, timeout=60)
-        r.raise_for_status()
+        _check(r, "listar os vídeos do Instagram")
         j = r.json()
         out += [m for m in j.get("data", []) if m.get("media_type") == "VIDEO"]
         url, params = j.get("paging", {}).get("next"), None
